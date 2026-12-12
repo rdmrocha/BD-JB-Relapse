@@ -50,6 +50,11 @@ several platform constraints on recent firmware:
 - **No generic `syscall()` and no writable JIT before escalation.** `pipe2` is rebuilt
   from `pipe()` + `fcntl`, and the KASLR source address is obtained via `connect()` +
   `getsockname` rather than the (unreachable) interface-list APIs.
+- **Works offline.** When no interface has an address, the KASLR leak falls back to an
+  offline routing request (a loopback `sockaddr_in` plus a fake gateway record) and
+  recovers the return address by scanning the reply, so the exploit does not need an
+  active network connection. Ported from itsPLK's ps5-y2jb-autoloader (`8a3ad8f`),
+  itself modeled on ufm42's Wobkot fix.
 - **Clean teardown.** After launching the payload server the exploit gives every
   crossed pipe back its own buffer and size (saved before the crossing) and
   empties them, verifying each field through the slow window, so the eventual
@@ -86,6 +91,25 @@ jar cfm Relapse.jar manifest.txt -C src/ .
 (On Windows, use `;` instead of `:` in the classpath.) To build against a real
 firmware `bdjstack.jar` + `rt.jar` instead, pass `CLASSPATH=...` to `make`.
 
+### Building the ISO locally
+
+`scripts/build-iso.sh` does the whole thing (bdj-sdk tools + stubs, `Relapse.jar`,
+signed BD-JB5 loader, UDF disc image) and is what CI runs. It needs Linux
+(`makefs_termux` wants libbsd and gcc <= 11). On macOS, use the OrbStack
+wrapper, which creates an Ubuntu 22.04 VM (`bdjb`) on first run:
+
+```sh
+scripts/build-iso-orb.sh                                  # plain build
+AUTOLOAD_ELF=~/payloads/etaHEN.elf scripts/build-iso-orb.sh   # bundle an autoload ELF
+DISC_NAME="Relapse 13.42" scripts/build-iso-orb.sh                 # custom disc title
+```
+
+`DISC_NAME` overrides the title the Disc Player shows (`<di:name>` in
+`BDMV/META/DL/bdmt_eng.xml`; default `BD-JB5 2.0 by Gezine`). It is XML-escaped
+and applied to the disc copy only, so the BD-JB5 checkout stays untouched.
+Outputs land in `build/` (`Relapse.jar`, `BD-JB-Relapse-<version>.iso`).
+Dependencies are cloned into `.deps/`.
+
 Tagged pushes are built automatically by GitHub Actions
 (`.github/workflows/release.yml`): the workflow provisions JDK 8 and the bdj-sdk
 stubs, builds `Relapse.jar`, then assembles a bootable disc image from
@@ -112,6 +136,32 @@ Each release ships two artifacts:
 Either way, once Relapse runs the ELF loader listens on **port 9021** — send your
 payloads there. Progress is reported over the on-console UDP logger (BD-JB5's
 RemoteLogger, port **18194**; run its `log_client.py` first).
+
+## Autoloader
+
+After elfldr is up (and the crossed pipes have been repaired), Relapse pushes
+an ELF to `127.0.0.1:9021` and then closes the Disc Player with
+`kill(getpid(), SIGKILL)`, the same exit used by
+[itsPLK/ps5-bdjb-autoloader](https://github.com/itsPLK/ps5-bdjb-autoloader).
+The first `autoload.elf` found wins:
+
+1. `/mnt/usb0..7/autoload.elf`: root of a USB drive, so you can swap the payload without reburning
+2. `/data/autoload.elf`: console internal storage
+3. `/mnt/disc/autoload.elf`: root of the disc
+4. bundled in the jar at build time (`make AUTOLOAD_ELF=...` / `AUTOLOAD_ELF=... scripts/build-iso*.sh`)
+
+Behaviour:
+
+- ELF found and sent: the app closes about 3 s later. elfldr and the spawned
+  payload keep running.
+- No ELF found: nothing is sent and the app still closes. elfldr stays on `:9021`
+  for manual use.
+- elfldr unreachable after 30 s, the file is not an ELF, or the send fails: the
+  app stays open so the log can be read.
+
+To chain several payloads, point `autoload.elf` at
+[ps5-unified-autoloader](https://github.com/itsPLK/ps5-unified-autoloader) and
+use its `ps5_autoloader/autoload.txt`.
 
 ## Known issues
 
@@ -141,5 +191,7 @@ RemoteLogger, port **18194**; run its `log_client.py` first).
 - **ps5-payload-dev** — [elfldr](https://github.com/ps5-payload-dev/elfldr).
 - **john-tornblom** — [bdj-sdk](https://github.com/john-tornblom/bdj-sdk).
 - **Gezine** — BD-JB5 loader.
+- **itsPLK** — [ps5-bdjb-autoloader](https://github.com/itsPLK/ps5-bdjb-autoloader):
+  autoload flow (native file reads, send to elfldr, close the host app).
 - **edisnord** — [relapse-y2jb](https://github.com/edisnord/relapse-y2jb): hardware
   analysis of the close panic and the pipe-restore method.
