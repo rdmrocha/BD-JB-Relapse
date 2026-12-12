@@ -7,10 +7,13 @@
  *   2. /data/autoload.elf          console internal storage
  *   3. /mnt/disc/autoload.elf      root of the disc
  *   4. /autoload.elf in the jar    bundled at build time (make AUTOLOAD_ELF=...)
+ *   5. bundled Payload Manager     /org/bdj/external/pldmgr_v0.6.6.elf, the
+ *                                  default when nothing else is supplied
  *
- * If no ELF is found the app is still closed (elfldr keeps running on :9021 as
- * a system service).  If elfldr never comes up, or the send fails, the app is
- * left open so the on-screen log stays readable.
+ * Because Payload Manager is bundled, there is normally always something to
+ * send.  If even that resource is missing the app is still closed (elfldr keeps
+ * running on :9021 as a system service).  If elfldr never comes up, or the send
+ * fails, the app is left open so the on-screen log stays readable.
  *
  * Modelled on itsPLK/ps5-bdjb-autoloader (Autoloader.java): native open/read
  * for files outside the BD-J VFS, a plain java.net.Socket to elfldr, and
@@ -52,6 +55,10 @@ public class Autoloader {
     private static final String FILE_NAME = "autoload.elf";
     private static final String JAR_RESOURCE = "/" + FILE_NAME;
 
+    /* Default payload used when no autoload.elf is supplied (usb/data/disc/jar):
+     * Payload Manager, bundled in the jar alongside kexp and elfldr. */
+    private static final String PLDMGR_RESOURCE = "/org/bdj/external/pldmgr_v0.6.6.elf";
+
     /* Close the Disc Player once elfldr is up and the ELF (if any) was sent. */
     private static final boolean CLOSE_APP = true;
 
@@ -77,9 +84,9 @@ public class Autoloader {
 
             if (elf == null) {
                 closeQuietly(s);
-                Status.println("Autoloader: no " + FILE_NAME + " (usb/data/disc/jar); nothing to send");
+                Status.println("Autoloader: no " + FILE_NAME + " and no bundled Payload Manager; nothing to send");
                 NativeInvoke.sendNotificationRequest("elfldr ready on :" + ELFLDR_PORT
-                                                     + "\nno " + FILE_NAME + " found");
+                                                     + "\nno payload to send");
                 closeApp();
                 return false;
             }
@@ -132,22 +139,35 @@ public class Autoloader {
             }
         }
 
-        InputStream in = Autoloader.class.getResourceAsStream(JAR_RESOURCE);
-        if (in != null) {
-            try {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buf = new byte[CHUNK];
-                int n;
-                while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-                if (out.size() > 0) {
-                    source[0] = "jar:" + JAR_RESOURCE;
-                    return out.toByteArray();
-                }
-            } catch (IOException e) {
-                Status.println("Autoloader: cannot read bundled ELF: " + e);
-            } finally {
-                try { in.close(); } catch (IOException ignored) {}
-            }
+        byte[] bundled = readJarResource(JAR_RESOURCE);
+        if (bundled != null) {
+            source[0] = "jar:" + JAR_RESOURCE;
+            return bundled;
+        }
+
+        /* Final fallback: the bundled Payload Manager. */
+        byte[] pldmgr = readJarResource(PLDMGR_RESOURCE);
+        if (pldmgr != null) {
+            source[0] = "jar:" + PLDMGR_RESOURCE + " (Payload Manager)";
+            return pldmgr;
+        }
+        return null;
+    }
+
+    /* Read a resource bundled in the jar; null if absent or empty. */
+    private static byte[] readJarResource(String resource) {
+        InputStream in = Autoloader.class.getResourceAsStream(resource);
+        if (in == null) return null;
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[CHUNK];
+            int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            if (out.size() > 0) return out.toByteArray();
+        } catch (IOException e) {
+            Status.println("Autoloader: cannot read bundled ELF " + resource + ": " + e);
+        } finally {
+            try { in.close(); } catch (IOException ignored) {}
         }
         return null;
     }

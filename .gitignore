@@ -1,0 +1,6 @@
+.deps/
+build/
+Relapse.jar
+*.class
+src/org/bdj/.DS_Store
+.DS_Store
